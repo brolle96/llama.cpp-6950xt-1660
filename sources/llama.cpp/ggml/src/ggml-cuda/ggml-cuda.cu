@@ -3225,6 +3225,14 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
     GGML_UNUSED(device);
 #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
 
+#if defined(GGML_USE_HIP)
+    // ROCm/CLR hipGraphExecUpdate -> GraphExec::UpdateAQLPacket leaks kernarg slabs in
+    // GraphKernelArgManager until AllocGraphKernArg returns NULL and submitKernelInternal
+    // segfaults on a NULL nontemporal store. Destroy and re-instantiate instead.
+    CUDA_CHECK(cudaGraphExecDestroy(instance));
+    instance.handle = nullptr;
+    CUDA_CHECK(cudaGraphInstantiate(&instance.handle, cuda_graph, nullptr, nullptr, 0));
+#else
 #if CUDART_VERSION >= 12000
     cudaGraphExecUpdateResultInfo result_info;
     cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &result_info);
@@ -3248,6 +3256,7 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph_instance & instanc
     } else {
         GGML_ASSERT(stat == cudaSuccess);
     }
+#endif // defined(GGML_USE_HIP)
 }
 
 // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph

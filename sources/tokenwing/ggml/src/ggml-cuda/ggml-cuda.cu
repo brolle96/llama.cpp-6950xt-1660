@@ -3200,6 +3200,21 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
 }
 
 static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGraph_t cuda_graph) {
+#if defined(GGML_USE_HIP)
+    // ROCm/CLR hipGraphExecUpdate -> GraphExec::UpdateAQLPacket leaks kernarg slabs in
+    // GraphKernelArgManager until AllocGraphKernArg returns NULL and submitKernelInternal
+    // segfaults on a NULL nontemporal store. Destroy and re-instantiate instead so the
+    // GraphKernelArgManager is freed cleanly with zero VRAM/GTT leak.
+    CUDA_CHECK(cudaGraphExecDestroy(instance));
+    instance = nullptr;
+    const size_t mem_log_f0 = ggml_cuda_mem_log_on() ? ggml_cuda_mem_free_bytes() : 0;
+    CUDA_CHECK(cudaGraphInstantiate(&instance, cuda_graph, nullptr, nullptr, 0));
+    if (ggml_cuda_mem_log_on()) {
+        const size_t f1 = ggml_cuda_mem_free_bytes();
+        fprintf(stderr, "GGML_CUDA_MEM: HIP graph re-instantiated: free %.1f -> %.1f MiB (%+.1f), after %d graph computes\n",
+                mem_log_f0/1048576.0, f1/1048576.0, ((double) f1 - (double) mem_log_f0)/1048576.0, ggml_cuda_mem_log_graph_computes());
+    }
+#else
 #if CUDART_VERSION >= 12000
     cudaGraphExecUpdateResultInfo result_info;
     cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &result_info);
@@ -3229,6 +3244,7 @@ static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGr
     } else {
         GGML_ASSERT(stat == cudaSuccess);
     }
+#endif // defined(GGML_USE_HIP)
 }
 
 // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
